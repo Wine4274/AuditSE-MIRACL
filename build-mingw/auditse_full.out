@@ -1,0 +1,16 @@
+========================================
+AuditSE paper-scale benchmark
+========================================
+mode=full, |D|=5000
+Curve_Init: enter
+Curve_Init: before mirsys
+Curve_Init: after mirsys
+Curve_Init: after IOBASE
+Curve_Init: after mirvar/epoint_init
+Curve_Init: after bytes_to_big
+Curve_Init: after ecurve_init
+Curve_Init: after epoint_set
+Curve_Init: after ecurve_mult
+Curve_Init: success
+Setup,scale=5000,ops=5000,total_ms=6.394,avg_us=1.279,throughput_ops_s=781983.11,build Cuckoo table
+KeyGen,scale=4,ops=4,total_ms=3.932,avg_us=983.000,throughput_ops_s=1017.29,DP DS AS SS key pairs
