@@ -2,6 +2,11 @@
 #include "aes.h"
 #include "curve.h"
 
+#ifndef MR_PAIRING_SSP
+#define MR_PAIRING_SSP
+#endif
+#include "pairing_1.h"
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -40,8 +45,10 @@ struct BenchConfig
     bool audit_grid;
     bool trapdoor_grid;
     bool transform_test_sweep;
+    bool transform_test_small_sweep;
     bool all_once;
     bool aes_bench;
+    bool storage_size;
     std::vector<int> keyword_counts;
     std::vector<int> query_counts;
     std::vector<int> dataset_sizes;
@@ -222,8 +229,10 @@ static BenchConfig ParseConfig(int argc, char **argv)
     config.audit_grid = false;
     config.trapdoor_grid = false;
     config.transform_test_sweep = false;
+    config.transform_test_small_sweep = false;
     config.all_once = false;
     config.aes_bench = false;
+    config.storage_size = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -256,6 +265,11 @@ static BenchConfig ParseConfig(int argc, char **argv)
         {
             config.transform_test_sweep = true;
         }
+        else if (arg == "--transform-test-small-sweep")
+        {
+            config.transform_test_sweep = true;
+            config.transform_test_small_sweep = true;
+        }
         else if (arg == "--all-once")
         {
             config.all_once = true;
@@ -264,14 +278,28 @@ static BenchConfig ParseConfig(int argc, char **argv)
         {
             config.aes_bench = true;
         }
+        else if (arg == "--storage-size")
+        {
+            config.storage_size = true;
+        }
     }
 
     const int preprocess_sizes[] = {2500, 3000, 3500, 4000, 4500, 5000};
     const int enc_counts[] = {5, 10, 20, 40, 60, 80, 100};
     const int transform_test_sizes[] = {10000, 15000, 20000, 25000, 30000, 35000};
+    const int transform_test_small_sizes[] = {1000, 1500, 2000, 2500, 3000, 3500};
     config.preprocess_sizes.assign(preprocess_sizes, preprocess_sizes + sizeof(preprocess_sizes) / sizeof(preprocess_sizes[0]));
     config.enc_counts.assign(enc_counts, enc_counts + sizeof(enc_counts) / sizeof(enc_counts[0]));
-    config.transform_test_sizes.assign(transform_test_sizes, transform_test_sizes + sizeof(transform_test_sizes) / sizeof(transform_test_sizes[0]));
+    if (config.transform_test_small_sweep)
+    {
+        config.transform_test_sizes.assign(transform_test_small_sizes,
+                                           transform_test_small_sizes + sizeof(transform_test_small_sizes) / sizeof(transform_test_small_sizes[0]));
+    }
+    else
+    {
+        config.transform_test_sizes.assign(transform_test_sizes,
+                                           transform_test_sizes + sizeof(transform_test_sizes) / sizeof(transform_test_sizes[0]));
+    }
 
     for (int length = 10; length <= 100; length += 10)
     {
@@ -299,6 +327,82 @@ static BenchConfig ParseConfig(int argc, char **argv)
     }
 
     return config;
+}
+
+/*
+ * Print the group/scalar sizes used in the storage formulas for AuditSE and
+ * the CleanSE/Recon-SE comparison implementation.
+ *
+ * The reported sizes are serialized mathematical object sizes, not C++ object
+ * heap footprints.  AuditSE stores secp256k1 points as x||y.  Recon-SE uses
+ * MIRACL PFC(128), whose G1 and GT elements are represented over the pairing
+ * base field and Fp2, respectively.
+ */
+static bool BenchmarkStorageSizes()
+{
+    const int auditse_group_bytes = HASH_LEN * 2;
+    const int auditse_logp_bytes = HASH_LEN;
+
+    PFC pfc(128);
+    Big cleanse_order = pfc.order();
+    const int cleanse_base_field_bits = bits(*pfc.mod);
+    const int cleanse_order_bits = bits(cleanse_order);
+    const int cleanse_base_field_bytes = (cleanse_base_field_bits + 7) / 8;
+    const int cleanse_logp_bytes = (cleanse_order_bits + 7) / 8;
+    const int cleanse_group_bytes = 2 * cleanse_base_field_bytes;
+    const int cleanse_gt_bytes = 2 * cleanse_base_field_bytes;
+
+    /*
+     * The PEKS-only recon_se implementation represents H2(GT) as a lambda-bit
+     * token via pfc.hash_to_aes_key().  In the paper table this corresponds to
+     * the configurable |delta| term if delta is instantiated as a lambda-bit
+     * tag/token.  If a different full CleanSE delta object is used, add its
+     * byte length to the printed CS base term instead.
+     */
+    const int delta_assumed_bytes = 128 / 8;
+
+    const int cleanse_dp = cleanse_group_bytes + cleanse_logp_bytes;
+    const int cleanse_cs_without_delta =
+        4 * cleanse_group_bytes + cleanse_gt_bytes + cleanse_logp_bytes;
+    const int cleanse_cs = cleanse_cs_without_delta + delta_assumed_bytes;
+    const int cleanse_ds = 4 * cleanse_group_bytes + cleanse_logp_bytes;
+
+    const int auditse_dp = 5 * auditse_group_bytes + auditse_logp_bytes;
+    const int auditse_as = 8 * auditse_group_bytes + auditse_logp_bytes;
+    const int auditse_ss = 3 * auditse_group_bytes + auditse_logp_bytes;
+    const int auditse_ds = 3 * auditse_group_bytes + auditse_logp_bytes;
+
+    std::printf("Storage size unit: bytes\n");
+    std::printf("StorageParam,scheme,name,value_bytes,value_bits,note\n");
+    std::printf("StorageParam,AuditSE,|G|,%d,%d,secp256k1 point x||y\n",
+                auditse_group_bytes, auditse_group_bytes * 8);
+    std::printf("StorageParam,AuditSE,log_p,%d,%d,secp256k1 scalar/order size\n",
+                auditse_logp_bytes, auditse_logp_bytes * 8);
+    std::printf("StorageParam,CleanSE,base_field,%d,%d,MIRACL PFC(128) base field\n",
+                cleanse_base_field_bytes, cleanse_base_field_bits);
+    std::printf("StorageParam,CleanSE,log_p,%d,%d,pairing group order size\n",
+                cleanse_logp_bytes, cleanse_order_bits);
+    std::printf("StorageParam,CleanSE,|G|,%d,%d,G1 point as x||y over base field\n",
+                cleanse_group_bytes, cleanse_group_bytes * 8);
+    std::printf("StorageParam,CleanSE,|G_T|,%d,%d,GT element in Fp2\n",
+                cleanse_gt_bytes, cleanse_gt_bytes * 8);
+    std::printf("StorageParam,CleanSE,|delta|,%d,%d,assumed lambda-bit token/tag\n",
+                delta_assumed_bytes, delta_assumed_bytes * 8);
+
+    std::printf("StorageFormula,scheme,role,formula,total_bytes,note\n");
+    std::printf("StorageFormula,CleanSE,DP,|G|+log_p,%d,\n", cleanse_dp);
+    std::printf("StorageFormula,CleanSE,CS,4|G|+|G_T|+|delta|+log_p,%d,with |delta|=%d B\n",
+                cleanse_cs, delta_assumed_bytes);
+    std::printf("StorageFormula,CleanSE,CS_base,4|G|+|G_T|+log_p,%d,add your actual |delta| if different\n",
+                cleanse_cs_without_delta);
+    std::printf("StorageFormula,CleanSE,DS,4|G|+log_p,%d,\n", cleanse_ds);
+    std::printf("StorageFormula,AuditSE,DP,5|G|+log_p,%d,\n", auditse_dp);
+    std::printf("StorageFormula,AuditSE,AS,8|G|+log_p,%d,\n", auditse_as);
+    std::printf("StorageFormula,AuditSE,SS,3|G|+log_p,%d,\n", auditse_ss);
+    std::printf("StorageFormula,AuditSE,DS,3|G|+log_p,%d,\n", auditse_ds);
+    std::fflush(stdout);
+
+    return true;
 }
 
 /*
@@ -1004,6 +1108,47 @@ static bool BuildSearchCiphertextPool(AuditSEContext *ctx,
 }
 
 /*
+ * Build a searchable ciphertext pool from exact-length keywords.
+ *
+ * This is used by the comparison-oriented Test benchmark so the prepared
+ * ciphertexts and trapdoor both originate from 10-byte keyword inputs.
+ */
+static bool BuildExactLengthSearchCiphertextPool(AuditSEContext *ctx,
+                                                 std::vector<AuditSETestCiphertext> *pool,
+                                                 int pool_size,
+                                                 int keyword_length)
+{
+    if (pool == NULL)
+    {
+        return false;
+    }
+
+    pool->clear();
+    pool->reserve((size_t)pool_size);
+    const std::vector<std::string> keywords = SelectExactLengthKeywords(keyword_length, pool_size);
+
+    for (int i = 0; i < pool_size; ++i)
+    {
+        AuditSEKeywordCiphertext ct = AuditSE_Enc(ctx->pp,
+                                                  ctx->preprocessed,
+                                                  ctx->as,
+                                                  ctx->ss,
+                                                  ctx->dp,
+                                                  ctx->ds,
+                                                  keywords[(size_t)i]);
+        AuditSETestCiphertext test_ct;
+        if (!AuditSE_Audit(&test_ct, ctx->as, ct))
+        {
+            return false;
+        }
+        pool->push_back(test_ct);
+    }
+
+    return true;
+}
+
+
+/*
  * Benchmark Transform and Test for the paper's dataset sizes.  Transform is
  * timed first and stores intermediate ciphertexts; Test is timed over those
  * intermediate values.  This reports the two online search sub-algorithms
@@ -1070,7 +1215,11 @@ static bool BenchmarkTransformTestSweep(const BenchConfig &config)
     AuditSEContext ctx;
     InitContextHandles(&ctx);
 
-    const std::vector<std::string> dictionary = GenerateKeywordDictionary(config.dictionary_size);
+    const int keyword_length = 10;
+    std::vector<int> transform_lengths;
+    transform_lengths.push_back(keyword_length);
+    const std::vector<std::string> dictionary =
+        GenerateEncGridDictionary(config.dictionary_size, transform_lengths, 256);
 
     if (!AuditSE_Setup(&ctx.pp, dictionary, 128))
     {
@@ -1085,6 +1234,7 @@ static bool BenchmarkTransformTestSweep(const BenchConfig &config)
     AuditSE_PreProcess(&ctx.preprocessed, ctx.pp, ctx.ss, ctx.as);
 
     std::printf("Transform/Test sweep unit: ms\n");
+    std::printf("TransformTestSweep keyword_length_B=%d\n", keyword_length);
     std::printf("TransformTestSweep setup,D_size=%d,table_size=%d\n", config.dictionary_size, ctx.pp.table_size);
     std::printf("TransformTestSweep,ciphertext_count,transform_ms,test_ms,total_ms,avg_transform_us,avg_test_us\n");
     std::fflush(stdout);
@@ -1093,14 +1243,15 @@ static bool BenchmarkTransformTestSweep(const BenchConfig &config)
     std::vector<AuditSETestCiphertext> pool;
     bool ok = true;
 
-    if (!BuildSearchCiphertextPool(&ctx, dictionary, &pool, pool_size))
+    if (!BuildExactLengthSearchCiphertextPool(&ctx, &pool, pool_size, keyword_length))
     {
         std::printf("Failed to build searchable ciphertext pool.\n");
         AuditSE_FreeContext(&ctx);
         return false;
     }
 
-    const AuditSETrapdoor trapdoor = AuditSE_Trapdoor(ctx.dp, ctx.ds, ctx.ss, dictionary[1300]);
+    const AuditSETrapdoor trapdoor =
+        AuditSE_Trapdoor(ctx.dp, ctx.ds, ctx.ss, MakeExactLengthKeyword(keyword_length, keyword_length * 1000));
 
     std::vector<double> transform_ms;
     std::vector<double> test_ms;
@@ -1275,13 +1426,23 @@ static bool BenchmarkAllAlgorithmsOnce(const BenchConfig &config)
 int main(int argc, char **argv)
 {
     const BenchConfig config = ParseConfig(argc, argv);
-    const char *mode_name = config.aes_bench ? "aes-bench" : (config.all_once ? "all-once" : (config.transform_test_sweep ? "transform-test-sweep" : (config.trapdoor_grid ? "trapdoor-grid" : (config.audit_grid ? "audit-grid" : (config.enc_grid ? "enc-grid" : (config.preprocess_sweep ? "preprocess-sweep" : (config.quick ? "quick" : "full")))))));
+    const char *mode_name = config.storage_size ? "storage-size" : (config.aes_bench ? "aes-bench" : (config.all_once ? "all-once" : (config.transform_test_small_sweep ? "transform-test-small-sweep" : (config.transform_test_sweep ? "transform-test-sweep" : (config.trapdoor_grid ? "trapdoor-grid" : (config.audit_grid ? "audit-grid" : (config.enc_grid ? "enc-grid" : (config.preprocess_sweep ? "preprocess-sweep" : (config.quick ? "quick" : "full")))))))));
 
     std::printf("========================================\n");
     std::printf("AuditSE paper-scale benchmark\n");
     std::printf("========================================\n");
     std::printf("mode=%s, |D|=%d\n", mode_name, config.dictionary_size);
     std::fflush(stdout);
+
+    if (config.storage_size)
+    {
+        const bool ok = BenchmarkStorageSizes();
+        std::printf("========================================\n");
+        std::printf("Benchmark result: %s\n", ok ? "PASS" : "FAIL");
+        std::printf("========================================\n");
+        std::fflush(stdout);
+        return ok ? 0 : 1;
+    }
 
     const int curve_status = Curve_Init();
     if (curve_status != 0)

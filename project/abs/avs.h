@@ -6,7 +6,7 @@
 #ifdef SL128
 #define Security 128
 #else
-#define Security 80
+#define Security 128
 #endif
 
 

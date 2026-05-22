@@ -133,6 +133,74 @@ static bool Expect(const char *name, bool condition)
 }
 
 /*
+ * Print one primitive benchmark row in a CSV-friendly format.
+ */
+static void PrintPrimitiveRow(const char *scheme,
+                              const char *operation,
+                              int iterations,
+                              double avg_ms)
+{
+    std::printf("PrimitiveBench,%s,%s,%d,%.6f,%.3f\n",
+                scheme,
+                operation,
+                iterations,
+                avg_ms,
+                avg_ms * 1000.0);
+}
+
+/*
+ * Benchmark the primitive operations actually used by Recon-SE's PEKS
+ * component.  These are MIRACL PFC(128) Type-1 pairing operations, not
+ * secp256k1 operations.
+ */
+static void RunReconPrimitiveBenchmark(PFC &pfc)
+{
+    G1 P;
+    G1 Q;
+    G1 R;
+    GT gt;
+    Big scalar;
+    Big token;
+    volatile int sink = 0;
+    char keyword[] = "kw00000000";
+
+    pfc.random(P);
+    pfc.random(Q);
+    pfc.random(scalar);
+    gt = pfc.pairing(P, Q);
+
+    std::printf("========================================\n");
+    std::printf("Recon-SE primitive benchmark\n");
+    std::printf("Pairing security bits: %d\n", kReconPairingSecurityBits);
+    std::printf("========================================\n");
+    std::printf("PrimitiveBench,scheme,operation,iterations,avg_ms,avg_us\n");
+
+    double avg_ms = MeasureAverageMilliseconds(1000, [&]() {
+        R = pfc.mult(P, scalar);
+    });
+    PrintPrimitiveRow("Recon-SE", "G1 scalar multiplication", 1000, avg_ms);
+
+    avg_ms = MeasureAverageMilliseconds(300, [&]() {
+        pfc.hash_and_map(R, keyword);
+    });
+    PrintPrimitiveRow("Recon-SE", "H1 hash to G1", 300, avg_ms);
+
+    avg_ms = MeasureAverageMilliseconds(20000, [&]() {
+        token = pfc.hash_to_aes_key(gt);
+    });
+    PrintPrimitiveRow("Recon-SE", "H2 hash GT to token", 20000, avg_ms);
+
+    avg_ms = MeasureAverageMilliseconds(300, [&]() {
+        gt = pfc.pairing(P, Q);
+    });
+    PrintPrimitiveRow("Recon-SE", "Bilinear pairing e(P,Q)", 300, avg_ms);
+
+    sink ^= (int)(token % 997);
+    std::printf("PrimitiveBenchSink,%d\n", (int)sink);
+    std::printf("========================================\n");
+}
+
+/*
  * Benchmark PEKS when the number of encrypted keywords changes.
  *
  * Every keyword has fixed length 10B.  One measured iteration performs PEKS for
@@ -235,9 +303,17 @@ static void RunTrapdoorCountSweep(PFC &pfc, const ReconKeySet &keys, int repetit
  * outside the timed section, because the experiment is meant to model the
  * server scanning many keyword ciphertexts with one trapdoor.
  */
-static void RunTestCountSweep(PFC &pfc, const ReconKeySet &keys, int repetitions)
+static void RunTestCountSweep(PFC &pfc,
+                              const ReconKeySet &keys,
+                              int repetitions,
+                              bool use_small_counts)
 {
     const int ciphertext_counts[] = {10000, 15000, 20000, 25000, 30000, 35000};
+    const int small_ciphertext_counts[] = {1000, 1500, 2000, 2500, 3000, 3500};
+    const int *counts = use_small_counts ? small_ciphertext_counts : ciphertext_counts;
+    const size_t count_size = use_small_counts
+                                  ? sizeof(small_ciphertext_counts) / sizeof(small_ciphertext_counts[0])
+                                  : sizeof(ciphertext_counts) / sizeof(ciphertext_counts[0]);
     const std::string keyword = BuildTenByteKeyword(0);
     const ReconCiphertext ciphertext = ReconPEKS(pfc, keys.receiver, keys.cloud, keyword);
     const ReconTrapdoor trapdoor = ReconTrapdoorGen(pfc, keys.receiver, keyword);
@@ -250,12 +326,11 @@ static void RunTestCountSweep(PFC &pfc, const ReconKeySet &keys, int repetitions
     std::printf("Repetitions:           %d\n", repetitions);
     std::printf("========================================\n");
     std::printf("count,total_ms,per_test_ms\n");
+    std::fflush(stdout);
 
-    for (size_t count_index = 0;
-         count_index < sizeof(ciphertext_counts) / sizeof(ciphertext_counts[0]);
-         ++count_index)
+    for (size_t count_index = 0; count_index < count_size; ++count_index)
     {
-        const int ciphertext_count = ciphertext_counts[count_index];
+        const int ciphertext_count = counts[count_index];
         const double total_ms = MeasureAverageMilliseconds(repetitions, [&]() {
             for (int i = 0; i < ciphertext_count; ++i)
             {
@@ -268,10 +343,52 @@ static void RunTestCountSweep(PFC &pfc, const ReconKeySet &keys, int repetitions
 
         const double per_test_ms = total_ms / static_cast<double>(ciphertext_count);
         std::printf("%d,%.3f,%.3f\n", ciphertext_count, total_ms, per_test_ms);
+        std::fflush(stdout);
     }
 
     std::printf("successful_tests=%d\n", static_cast<int>(successful_tests));
     std::printf("========================================\n");
+    std::fflush(stdout);
+}
+
+/*
+ * Benchmark Test for one requested ciphertext count.
+ *
+ * This mode is useful for long pairing-heavy experiments because each data
+ * point can be executed and recorded independently.
+ */
+static void RunTestSingleCount(PFC &pfc,
+                               const ReconKeySet &keys,
+                               int ciphertext_count)
+{
+    const std::string keyword = BuildTenByteKeyword(0);
+    const ReconCiphertext ciphertext = ReconPEKS(pfc, keys.receiver, keys.cloud, keyword);
+    const ReconTrapdoor trapdoor = ReconTrapdoorGen(pfc, keys.receiver, keyword);
+    volatile int successful_tests = 0;
+
+    std::printf("========================================\n");
+    std::printf("Recon Test single-count benchmark\n");
+    std::printf("Pairing security bits: %d\n", kReconPairingSecurityBits);
+    std::printf("Keyword length:        10 B\n");
+    std::printf("========================================\n");
+    std::printf("count,total_ms,per_test_ms\n");
+    std::fflush(stdout);
+
+    const double total_ms = MeasureAverageMilliseconds(1, [&]() {
+        for (int i = 0; i < ciphertext_count; ++i)
+        {
+            if (ReconTest(pfc, keys.cloud, ciphertext, trapdoor))
+            {
+                ++successful_tests;
+            }
+        }
+    });
+
+    const double per_test_ms = total_ms / static_cast<double>(ciphertext_count);
+    std::printf("%d,%.3f,%.3f\n", ciphertext_count, total_ms, per_test_ms);
+    std::printf("successful_tests=%d\n", static_cast<int>(successful_tests));
+    std::printf("========================================\n");
+    std::fflush(stdout);
 }
 
 /*
@@ -294,6 +411,10 @@ int main(int argc, char **argv)
         ParseOptionValue(argc, argv, "--trapdoor-count-sweep", 10);
     const int test_sweep_repetitions =
         ParseOptionValue(argc, argv, "--test-count-sweep", 1);
+    const int small_test_sweep_repetitions =
+        ParseOptionValue(argc, argv, "--test-count-small-sweep", 1);
+    const int single_test_count =
+        ParseOptionValue(argc, argv, "--test-count-once", 0);
     const std::string keyword = "keyword-10";
     const std::string wrong_keyword = "keyword-XX";
 
@@ -302,6 +423,12 @@ int main(int argc, char **argv)
 
     ReconPublicParams params = ReconSetup(pfc);
     ReconKeySet keys = ReconKeyGen(pfc, params);
+
+    if (HasArgument(argc, argv, "--primitive-bench"))
+    {
+        RunReconPrimitiveBenchmark(pfc);
+        return 0;
+    }
 
     if (HasArgument(argc, argv, "--peks-count-sweep"))
     {
@@ -315,9 +442,21 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (HasArgument(argc, argv, "--test-count-small-sweep"))
+    {
+        RunTestCountSweep(pfc, keys, small_test_sweep_repetitions, true);
+        return 0;
+    }
+
+    if (HasArgument(argc, argv, "--test-count-once"))
+    {
+        RunTestSingleCount(pfc, keys, single_test_count);
+        return 0;
+    }
+
     if (HasArgument(argc, argv, "--test-count-sweep"))
     {
-        RunTestCountSweep(pfc, keys, test_sweep_repetitions);
+        RunTestCountSweep(pfc, keys, test_sweep_repetitions, false);
         return 0;
     }
 

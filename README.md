@@ -112,10 +112,16 @@ configuration:
 
 ## Run Demos
 
-Run the AuditSE end-to-end demo:
+Run the primitive operation benchmark:
 
 ```powershell
 .\build-mingw\bin\se.exe
+```
+
+Run the AuditSE end-to-end demo:
+
+```powershell
+.\build-mingw\bin\se.exe --auditse-demo
 ```
 
 The demo performs:

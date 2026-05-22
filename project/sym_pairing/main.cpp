@@ -1,6 +1,6 @@
 #include <windows.h>
 #define MR_PAIRING_SSP 
-#define Security 80
+#define Security 128
 
 #include "pairing_1.h"
 #include "aes.h"

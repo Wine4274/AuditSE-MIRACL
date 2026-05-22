@@ -2,7 +2,7 @@
 #define __HEADER_ME_H__
 
 #define MR_PAIRING_SSP 
-#define Security 80
+#define Security 128
 
 #include <ctime>
 #include "pairing_1.h"

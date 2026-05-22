@@ -2,7 +2,7 @@
 
 
 #define MR_PAIRING_SSP 
-#define Security 80
+#define Security 128
 
 #include "me.h"
 
